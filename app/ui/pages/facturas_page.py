@@ -574,6 +574,7 @@ class FacturasPage(QWidget):
         procesadas = resumen.get("procesadas", 0)
         aprobadas = resumen.get("aprobadas", 0)
         rechazadas = resumen.get("rechazadas", 0)
+        omitidas = resumen.get("omitidas", 0)
         errores = resumen.get("error_comunicacion", 0)
         detalles = resumen.get("detalles") or []
 
@@ -582,9 +583,8 @@ class FacturasPage(QWidget):
                 self,
                 "Sincronización con ARCA",
                 (
-                    "No se encontraron facturas en estado BORRADOR o ERROR DE COMUNICACIÓN "
-                    "para sincronizar con ARCA.\n\n"
-                    "Recordá que las facturas RECHAZADAS por ARCA no se reenvían desde este botón."
+                    "No hay facturas pendientes de sincronización.\n\n"
+                    "Para reenviar una factura rechazada, abrila y guardá la corrección."
                 ),
             )
             self.reload(reset_page=False)
@@ -597,6 +597,9 @@ class FacturasPage(QWidget):
             f"Rechazadas: {rechazadas}\n"
             f"Errores de comunicación: {errores}"
         )
+
+        if omitidas:
+            msg += f"\nSin enviar: {omitidas}"
 
         if detalles:
             max_lines = 30

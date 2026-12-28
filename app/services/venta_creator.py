@@ -84,6 +84,7 @@ class VentaCreator:
                 origen_tipo="facturas",
                 origen_id=factura_id,
                 observaciones="Factura creada.",
+                estado_requerido_id=EstadoStock.DISPONIBLE,
             )
 
     def completar_venta_desde_factura(

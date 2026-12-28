@@ -1117,6 +1117,9 @@ class FacturasConsultarPage(QWidget):
         if getattr(self, "_baja", False):
             return False
 
+        if estado_id == self._svc_facturas.ESTADO_PENDIENTE_AFIP:
+            return False
+
         if st_aut is not None and estado_id == st_aut:
             return False
         if st_anulada is not None and estado_id == st_anulada:
@@ -1693,9 +1696,10 @@ class FacturasConsultarPage(QWidget):
     def _set_edit_mode(self, enabled: bool) -> None:
         self._edit_mode = bool(enabled)
 
-        self.in_tipo.setEnabled(enabled)
-        self.in_pto_vta.setEnabled(enabled)
-        self.in_numero.setReadOnly(not enabled)
+        puede_editar_numeracion = enabled and self._estado_id != self._svc_facturas.ESTADO_RECHAZADA
+        self.in_tipo.setEnabled(puede_editar_numeracion)
+        self.in_pto_vta.setEnabled(puede_editar_numeracion)
+        self.in_numero.setReadOnly(not puede_editar_numeracion)
         self.in_fecha_emision.setReadOnly(not enabled)
         self.in_moneda.setReadOnly(not enabled)
         self.in_condicion_iva_receptor.setEnabled(enabled)
@@ -1760,7 +1764,7 @@ class FacturasConsultarPage(QWidget):
         if not self._can_edit_current:
             popUp.toast(
                 self,
-                "Esta factura no se puede modificar porque ya está autorizada o anulada.",
+                "El estado actual de la factura impide modificarla.",
                 kind="warning",
             )
 
@@ -1865,8 +1869,12 @@ class FacturasConsultarPage(QWidget):
 
         tipo_id = tipo_row["id"]
 
+        encolar_reenvio = self._estado_id == self._svc_facturas.ESTADO_RECHAZADA
         db = SessionLocal()
         try:
+            if encolar_reenvio:
+                self._svc_facturas.preparar_reenvio_rechazada(db, self._factura_id)
+
             db.execute(
                 sql_text(
                     """
@@ -1953,7 +1961,7 @@ class FacturasConsultarPage(QWidget):
             db.rollback()
             popUp.toast(
                 self,
-                "Error al guardar los cambios de la factura.",
+                str(ex) if isinstance(ex, ValueError) else "Error al guardar los cambios de la factura.",
                 kind="error",
             )
 
@@ -1963,7 +1971,8 @@ class FacturasConsultarPage(QWidget):
 
         popUp.toast(
             self,
-            "Cambios guardados correctamente.",
+            "Cambios guardados. Usá «Sincronizar con ARCA» para reenviar la factura."
+            if encolar_reenvio else "Cambios guardados correctamente.",
             kind="success",
         )
 

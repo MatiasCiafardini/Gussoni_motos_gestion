@@ -143,19 +143,23 @@ class StockService:
         ):
             raise ValueError("El vehiculo no esta en el estado requerido.")
 
-        db.execute(
+        resultado = db.execute(
             text(
                 """
                 UPDATE vehiculos
                 SET estado_stock_id = :estado_nuevo_id
                 WHERE id = :vehiculo_id
+                  AND (:estado_requerido_id IS NULL OR estado_stock_id = :estado_requerido_id)
                 """
             ),
             {
                 "estado_nuevo_id": estado_nuevo_id,
                 "vehiculo_id": vehiculo_id,
+                "estado_requerido_id": estado_requerido_id,
             },
         )
+        if estado_requerido_id is not None and resultado.rowcount != 1:
+            raise ValueError("El vehículo dejó de estar disponible para esta operación.")
 
         return self.registrar_movimiento(
             db,

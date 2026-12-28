@@ -29,6 +29,8 @@ class ArcaAuthorizationService:
         estado_rechazada_getter: Callable[[], int],
         estado_error_getter: Callable[[], int],
         rejected_effects_processor: Optional[Callable[[Session, int], None]] = None,
+        estado_pendiente_getter: Optional[Callable[[], int]] = None,
+        preparar_envio_pendiente: Optional[Callable[[Session, int], Optional[str]]] = None,
     ) -> None:
         self._wsaa = wsaa
         self._wsfe = wsfe
@@ -41,6 +43,8 @@ class ArcaAuthorizationService:
         self._estado_rechazada_getter = estado_rechazada_getter
         self._estado_error_getter = estado_error_getter
         self._rejected_effects_processor = rejected_effects_processor
+        self._estado_pendiente_getter = estado_pendiente_getter
+        self._preparar_envio_pendiente = preparar_envio_pendiente
         self._audit = AuditLogService()
 
     def autorizar_factura(self, factura_id: int) -> Dict[str, Any]:
@@ -81,6 +85,27 @@ class ArcaAuthorizationService:
                 raise ValueError("La factura no tiene items en el detalle.")
 
             auth: ArcaAuthData = self._wsaa.get_auth()
+            if (
+                self._estado_pendiente_getter
+                and self._preparar_envio_pendiente
+                and factura.get("estado_id") == self._estado_pendiente_getter()
+            ):
+                if not self._es_seguro_reintentar_mismo_numero(repo, auth, factura):
+                    return {
+                        "factura_id": factura_id,
+                        "omitida": True,
+                        "mensaje": "ARCA no confirmó que este número sea el próximo de la serie.",
+                    }
+                try:
+                    motivo = self._preparar_envio_pendiente(db, factura_id)
+                    # Si se interrumpe el envío, la próxima sincronización verifica el mismo número.
+                    db.commit()
+                except ValueError as error:
+                    db.rollback()
+                    return {"factura_id": factura_id, "omitida": True, "mensaje": str(error)}
+                if motivo:
+                    return {"factura_id": factura_id, "omitida": True, "mensaje": motivo}
+
             if factura.get("estado_id") == self._estado_error_getter():
                 wsfe_result = self._consultar_autorizacion_existente(
                     repo=repo,
@@ -329,7 +354,7 @@ class ArcaAuthorizationService:
             )
             ultimo = self._parse_ultimo_autorizado(raw)
             numero = int(factura.get("numero") or 0)
-            return numero > 0 and ultimo + 1 == numero
+            return ultimo is not None and numero > 0 and ultimo + 1 == numero
         except Exception as error:
             logger.warning("No se pudo validar un reintento seguro: {}", error)
             return False
@@ -355,6 +380,8 @@ class ArcaAuthorizationService:
                 pto_vta=pto_dbg,
             )
             ult_nro = self._parse_ultimo_autorizado(ult_raw)
+            if ult_nro is None:
+                return
             logger.debug(
                 "AFIP ultimo={} espera proximo={} numero_local={}",
                 ult_nro,
@@ -365,7 +392,7 @@ class ArcaAuthorizationService:
             logger.warning("Error consultando FECompUltimoAutorizado: {}", e)
 
     @staticmethod
-    def _parse_ultimo_autorizado(value: Any) -> int:
+    def _parse_ultimo_autorizado(value: Any) -> Optional[int]:
         if isinstance(value, dict):
             for key in ("cbte_nro", "numero", "CbteNro", "cbtenro"):
                 if key in value and value[key] is not None:
@@ -373,12 +400,12 @@ class ArcaAuthorizationService:
                         return int(value[key])
                     except Exception:
                         continue
-            return 0
+            return None
 
         try:
-            return int(value or 0)
-        except Exception:
-            return 0
+            return int(value)
+        except (TypeError, ValueError):
+            return None
 
     @staticmethod
     def _build_rechazo_observaciones(wsfe_result: ArcaWSFEResult) -> str:

@@ -7,6 +7,7 @@ from sqlalchemy import text
 from loguru import logger
 
 from app.core.config import settings
+from app.core.domain_constants import EstadoVenta
 from app.data.database import SessionLocal
 from app.repositories.facturas_repository import FacturasRepository
 from app.services.catalogos_service import CatalogosService
@@ -85,6 +86,8 @@ class FacturasService:
             estado_rechazada_getter=lambda: self.ESTADO_RECHAZADA,
             estado_error_getter=lambda: self.ESTADO_ERROR_COMUNICACION,
             rejected_effects_processor=self._factura_rejection.procesar_rechazo,
+            estado_pendiente_getter=lambda: self.ESTADO_PENDIENTE_AFIP,
+            preparar_envio_pendiente=self._preparar_envio_pendiente,
         )
         self._nota_credito_creator = NotaCreditoCreator(
             wsaa=self._wsaa,
@@ -517,9 +520,81 @@ class FacturasService:
 
     # -------------------- Autorización electrónica en ARCA --------------------
 
+    def preparar_reenvio_rechazada(self, db: Session, factura_id: int) -> None:
+        """Pone en cola una factura corregida dentro de la transacción de edición."""
+        resultado = db.execute(
+            text("""
+                UPDATE facturas
+                SET estado_id = :pendiente
+                WHERE id = :id AND estado_id = :rechazada AND cae IS NULL
+            """),
+            {
+                "id": factura_id,
+                "rechazada": self.ESTADO_RECHAZADA,
+                "pendiente": self.ESTADO_PENDIENTE_AFIP,
+            },
+        )
+        if resultado.rowcount != 1:
+            raise ValueError("El estado de la factura cambió. Volvé a abrirla para continuar.")
+
+        self._audit.registrar(
+            db,
+            entidad="facturas",
+            entidad_id=factura_id,
+            accion="ARCA_REENVIO_PENDIENTE",
+            datos_previos={"estado_id": self.ESTADO_RECHAZADA},
+            datos_nuevos={"estado_id": self.ESTADO_PENDIENTE_AFIP},
+        )
+
+    def _preparar_envio_pendiente(self, db: Session, factura_id: int) -> Optional[str]:
+        resultado = db.execute(
+            text("""
+                UPDATE facturas
+                SET estado_id = :en_verificacion
+                WHERE id = :id AND estado_id = :pendiente AND cae IS NULL
+            """),
+            {
+                "id": factura_id,
+                "pendiente": self.ESTADO_PENDIENTE_AFIP,
+                "en_verificacion": self.ESTADO_ERROR_COMUNICACION,
+            },
+        )
+        if resultado.rowcount != 1:
+            raise ValueError("La factura ya está siendo procesada.")
+
+        repo = self._repo(db)
+        factura = repo.get_by_id(factura_id)
+        venta_id = factura.get("venta_id")
+        if not venta_id:
+            return None
+
+        items = repo.get_detalle_by_factura(factura_id)
+        try:
+            with db.begin_nested():
+                resultado = db.execute(
+                    text("""
+                        UPDATE ventas
+                        SET estado_id = :activa, cliente_id = :cliente, vehiculo_id = :vehiculo
+                        WHERE id = :id AND estado_id = :cancelada
+                    """),
+                    {
+                        "id": venta_id,
+                        "activa": EstadoVenta.ACTIVA,
+                        "cancelada": self.ESTADO_VENTA_CANCELADA,
+                        "cliente": factura["cliente_id"],
+                        "vehiculo": items[0].get("vehiculo_id") if items else None,
+                    },
+                )
+                if resultado.rowcount == 1:
+                    self._venta_creator.marcar_vehiculos_vendidos(db=db, factura_id=factura_id, items=items)
+        except ValueError as error:
+            repo.actualizar_estado(factura_id, self.ESTADO_RECHAZADA)
+            return str(error)
+        return None
+
     def sincronizar_borradores_con_arca(self) -> Dict[str, Any]:
         """
-        Recorre facturas pendientes (BORRADOR / ERROR_COMUNICACION / RECHAZADA / PENDIENTE_AFIP)
+        Recorre borradores, errores de comunicación y facturas pendientes de ARCA.
         y trata de autorizarlas una por una en ARCA, respetando la numeración real.
 
         FIX:
@@ -534,6 +609,7 @@ class FacturasService:
             "procesadas": 0,
             "aprobadas": 0,
             "rechazadas": 0,
+            "omitidas": 0,
             "error_comunicacion": 0,
             "detalles": [],
         }
@@ -644,6 +720,12 @@ class FacturasService:
                     )
                     proximo_afip += 1
 
+                elif res.get("omitida"):
+                    resumen["omitidas"] += 1
+                    resumen["detalles"].append(
+                        f"Factura {factura_id} [{tipo_comprobante_id} {str(pto_vta).zfill(4)}-{num_local}] "
+                        f"SIN ENVIAR: {res.get('mensaje')}"
+                    )
                 else:
                     resumen["error_comunicacion"] += 1
                     resumen["detalles"].append(

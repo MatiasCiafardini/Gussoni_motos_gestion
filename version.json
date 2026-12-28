@@ -1,5 +1,5 @@
 {
-  "version": "1.0.23",
-  "url": "https://github.com/MatiasCiafardini/Gussoni_motos_gestion/releases/download/v1.0.23/GussoniApp_1.0.23.exe",
-  "changelog": "Correccion del bucle al volver desde una factura abierta desde vehiculos o clientes. Se recupera la consulta original y luego el listado."
+  "version": "1.0.24",
+  "url": "https://github.com/MatiasCiafardini/Gussoni_motos_gestion/releases/download/v1.0.24/GussoniApp_1.0.24.exe",
+  "changelog": "Al guardar la corrección de una factura rechazada, queda pendiente para reenviarla desde Sincronizar con ARCA conservando el número fiscal."
 }
